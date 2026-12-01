@@ -1,0 +1,30 @@
+services:
+  db:
+    image: mysql:8.0
+    container_name: neovendor_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+      MYSQL_DATABASE: "sistem-spk"
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: neovendor_dss_app
+    restart: unless-stopped
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: "mysql://root:@db:3306/sistem-spk"
+      ALLOWED_ORIGINS: "*"
+      DEFAULT_API_KEY: "neo_live_default_key_2026"
+    ports:
+      - "3000:3000"
+
+volumes:
+  mysql_data:

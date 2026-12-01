@@ -1,0 +1,605 @@
+"use client";
+
+import { useMemo } from "react";
+import { create } from "zustand";
+import {
+  evaluateDss,
+  type AttributeType,
+  type DssEvaluationResult,
+  type VendorDataType,
+} from "@/core/dss-engine";
+
+export type VendorFilterScope = "ALL" | "ACTUAL" | "SIMULATION";
+
+export interface PeriodListItem {
+  id: string;
+  code: string;
+  title: string;
+  description: string | null;
+  status: "DRAFT" | "LOCKED";
+  createdAt: string;
+  updatedAt: string;
+  criteriaCount: number;
+  vendorCount: number;
+  cr: number | null;
+  isConsistent: boolean | null;
+}
+
+export interface StorePeriod {
+  id: string;
+  code: string;
+  title: string;
+  description: string | null;
+  status: "DRAFT" | "LOCKED";
+  updatedAt: string;
+}
+
+export interface StoreCriterion {
+  id?: string;
+  code: string;
+  name: string;
+  attributeType: AttributeType;
+  sortOrder: number;
+  scaleRubric: Record<string, string>;
+}
+
+export interface StorePairwise {
+  rowCode: string;
+  colCode: string;
+  value: number;
+}
+
+export interface StoreVendor {
+  id?: string;
+  code: string;
+  name: string;
+  dataType: VendorDataType;
+  picInfo?: string | null;
+  scores: Record<string, number>;
+}
+
+interface DssState {
+  periods: PeriodListItem[];
+  activePeriodId: string | null;
+  period: StorePeriod | null;
+  criteria: StoreCriterion[];
+  pairwise: StorePairwise[];
+  vendors: StoreVendor[];
+  vendorFilter: VendorFilterScope;
+  isDirty: boolean;
+  isLoading: boolean;
+  isSaving: boolean;
+  error: string | null;
+  bootstrapPayloadBytes: number;
+
+  // Actions
+  initialize: (preferredPeriodId?: string) => Promise<void>;
+  refreshPeriods: () => Promise<PeriodListItem[]>;
+  selectPeriod: (periodId: string) => Promise<void>;
+  setVendorFilter: (scope: VendorFilterScope) => void;
+
+  // Period management
+  createPeriod: (payload: {
+    code: string;
+    title: string;
+    description?: string | null;
+    cloneFromPeriodId?: string;
+  }) => Promise<string | null>;
+  updateDraftPeriod: (
+    periodId: string,
+    payload: { title?: string; description?: string | null }
+  ) => Promise<boolean>;
+  deleteDraftPeriod: (periodId: string) => Promise<boolean>;
+  syncToDatabase: (actorName?: string) => Promise<boolean>;
+  lockPeriod: (actorName?: string) => Promise<{ ok: boolean; message?: string }>;
+
+  // Criteria mutations (DRAFT only)
+  addCriterion: (input: Omit<StoreCriterion, "sortOrder">) => void;
+  updateCriterion: (code: string, patch: Partial<StoreCriterion>) => void;
+  deleteCriterion: (code: string) => void;
+
+  // Pairwise mutation (DRAFT only)
+  setPairwiseValue: (rowCode: string, colCode: string, value: number) => void;
+
+  // Vendor & score mutations (DRAFT only)
+  addVendor: (vendor: StoreVendor) => void;
+  updateVendor: (code: string, patch: Partial<Omit<StoreVendor, "scores">>) => void;
+  deleteVendor: (code: string) => void;
+  setVendorScore: (vendorCode: string, criterionCode: string, score: number) => void;
+  applyImportedVendors: (imported: StoreVendor[], mode: "replace" | "merge") => void;
+  clearError: () => void;
+}
+
+function pairKey(a: string, b: string): string {
+  return `${a}::${b}`;
+}
+
+export const useDssStore = create<DssState>((set, get) => ({
+  periods: [],
+  activePeriodId: null,
+  period: null,
+  criteria: [],
+  pairwise: [],
+  vendors: [],
+  vendorFilter: "ALL",
+  isDirty: false,
+  isLoading: true,
+  isSaving: false,
+  error: null,
+  bootstrapPayloadBytes: 0,
+
+  clearError: () => set({ error: null }),
+
+  setVendorFilter: (scope) => set({ vendorFilter: scope }),
+
+  refreshPeriods: async () => {
+    const res = await fetch("/api/v1/periods", { cache: "no-store" });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json?.error?.message || "Gagal memuat daftar periode.");
+    }
+    const list: PeriodListItem[] = json.data;
+    set({ periods: list });
+    return list;
+  },
+
+  initialize: async (preferredPeriodId) => {
+    set({ isLoading: true, error: null });
+    try {
+      const list = await get().refreshPeriods();
+      if (list.length === 0) {
+        set({ isLoading: false, period: null, activePeriodId: null });
+        return;
+      }
+      const target =
+        (preferredPeriodId && list.find((p) => p.id === preferredPeriodId)) || list[0];
+      await get().selectPeriod(target.id);
+    } catch (err) {
+      set({
+        isLoading: false,
+        error: err instanceof Error ? err.message : "Gagal memuat data awal.",
+      });
+    }
+  },
+
+  selectPeriod: async (periodId) => {
+    set({ isLoading: true, error: null });
+    try {
+      const res = await fetch(`/api/v1/periods/${periodId}/bootstrap`, {
+        cache: "no-store",
+      });
+      const text = await res.text();
+      const json = JSON.parse(text);
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || "Gagal memuat data periode.");
+      }
+      const d = json.data;
+      set({
+        activePeriodId: periodId,
+        period: d.period,
+        criteria: d.criteria,
+        pairwise: d.pairwise,
+        vendors: d.vendors,
+        isDirty: false,
+        isLoading: false,
+        bootstrapPayloadBytes: new Blob([text]).size,
+      });
+    } catch (err) {
+      set({
+        isLoading: false,
+        error: err instanceof Error ? err.message : "Gagal bootstrap periode.",
+      });
+    }
+  },
+
+  createPeriod: async (payload) => {
+    set({ isSaving: true, error: null });
+    try {
+      const res = await fetch("/api/v1/periods", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || "Gagal membuat periode.");
+      }
+      await get().refreshPeriods();
+      await get().selectPeriod(json.data.id);
+      set({ isSaving: false });
+      return json.data.id as string;
+    } catch (err) {
+      set({
+        isSaving: false,
+        error: err instanceof Error ? err.message : "Gagal membuat periode.",
+      });
+      return null;
+    }
+  },
+
+  updateDraftPeriod: async (periodId, payload) => {
+    set({ isSaving: true, error: null });
+    try {
+      const res = await fetch(`/api/v1/periods/${periodId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || "Gagal memperbarui periode.");
+      }
+      await get().refreshPeriods();
+      if (get().period?.id === periodId) {
+        set((s) => ({
+          period: s.period
+            ? {
+                ...s.period,
+                title: json.data.title,
+                description: json.data.description,
+              }
+            : null,
+        }));
+      }
+      set({ isSaving: false });
+      return true;
+    } catch (err) {
+      set({
+        isSaving: false,
+        error: err instanceof Error ? err.message : "Gagal memperbarui periode.",
+      });
+      return false;
+    }
+  },
+
+  deleteDraftPeriod: async (periodId) => {
+    set({ isSaving: true, error: null });
+    try {
+      const res = await fetch(`/api/v1/periods/${periodId}`, {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || "Gagal menghapus periode.");
+      }
+      const list = await get().refreshPeriods();
+      if (get().activePeriodId === periodId) {
+        if (list.length > 0) {
+          await get().selectPeriod(list[0].id);
+        } else {
+          set({ activePeriodId: null, period: null, criteria: [], pairwise: [], vendors: [] });
+        }
+      }
+      set({ isSaving: false });
+      return true;
+    } catch (err) {
+      set({
+        isSaving: false,
+        error: err instanceof Error ? err.message : "Gagal menghapus periode.",
+      });
+      return false;
+    }
+  },
+
+  syncToDatabase: async (actorName = "Procurement Staff") => {
+    const { period, criteria, pairwise, vendors } = get();
+    if (!period || period.status === "LOCKED") return false;
+
+    set({ isSaving: true, error: null });
+    try {
+      const res = await fetch(`/api/v1/periods/${period.id}/sync`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          actorName,
+          criteria: criteria.map((c, idx) => ({
+            code: c.code,
+            name: c.name,
+            attributeType: "BENEFIT",
+            sortOrder: idx + 1,
+            scaleRubric: c.scaleRubric,
+          })),
+          pairwise,
+          vendors: vendors.map((v) => ({
+            code: v.code,
+            name: v.name,
+            dataType: v.dataType,
+            picInfo: v.picInfo ?? null,
+            scores: v.scores,
+          })),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || "Gagal menyimpan ke database.");
+      }
+      await get().refreshPeriods();
+      set({
+        isDirty: false,
+        isSaving: false,
+        period: { ...period, updatedAt: json.data.syncedAt },
+      });
+      return true;
+    } catch (err) {
+      set({
+        isSaving: false,
+        error: err instanceof Error ? err.message : "Gagal sinkronisasi ke database.",
+      });
+      return false;
+    }
+  },
+
+  lockPeriod: async (actorName = "Kepala Bagian Supply Chain") => {
+    const { period, isDirty } = get();
+    if (!period) return { ok: false, message: "Tidak ada periode aktif." };
+    if (period.status === "LOCKED") {
+      return { ok: false, message: "Periode sudah terkunci." };
+    }
+
+    if (isDirty) {
+      const saved = await get().syncToDatabase(actorName);
+      if (!saved) {
+        return { ok: false, message: get().error || "Gagal menyimpan perubahan sebelum mengunci." };
+      }
+    }
+
+    set({ isSaving: true, error: null });
+    try {
+      const res = await fetch(`/api/v1/periods/${period.id}/lock`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ actorName }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || "Gagal mengunci periode.");
+      }
+      await get().refreshPeriods();
+      set((s) => ({
+        isSaving: false,
+        period: s.period ? { ...s.period, status: "LOCKED" } : null,
+      }));
+      return { ok: true };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Gagal mengunci periode.";
+      set({ isSaving: false, error: message });
+      return { ok: false, message };
+    }
+  },
+
+  addCriterion: (input) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      if (s.criteria.length >= 15) return s;
+      const cleanCode = input.code.trim().toUpperCase();
+      if (s.criteria.some((c) => c.code === cleanCode)) return s;
+
+      const nextCrit: StoreCriterion = {
+        ...input,
+        code: cleanCode,
+        attributeType: "BENEFIT",
+        sortOrder: s.criteria.length + 1,
+      };
+      const newPairwise = [...s.pairwise];
+      for (const existing of s.criteria) {
+        newPairwise.push({ rowCode: existing.code, colCode: cleanCode, value: 1 });
+      }
+      const newVendors = s.vendors.map((v) => ({
+        ...v,
+        scores: { ...v.scores, [cleanCode]: 3 },
+      }));
+      return {
+        criteria: [...s.criteria, nextCrit],
+        pairwise: newPairwise,
+        vendors: newVendors,
+        isDirty: true,
+      };
+    }),
+
+  updateCriterion: (code, patch) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      return {
+        criteria: s.criteria.map((c) =>
+          c.code === code ? { ...c, ...patch, attributeType: "BENEFIT" } : c
+        ),
+        isDirty: true,
+      };
+    }),
+
+  deleteCriterion: (code) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      if (s.criteria.length <= 2) return s;
+      const remaining = s.criteria
+        .filter((c) => c.code !== code)
+        .map((c, idx) => ({ ...c, sortOrder: idx + 1 }));
+      const nextPairwise = s.pairwise.filter(
+        (p) => p.rowCode !== code && p.colCode !== code
+      );
+      const nextVendors = s.vendors.map((v) => {
+        const nextScores = { ...v.scores };
+        delete nextScores[code];
+        return { ...v, scores: nextScores };
+      });
+      return {
+        criteria: remaining,
+        pairwise: nextPairwise,
+        vendors: nextVendors,
+        isDirty: true,
+      };
+    }),
+
+  setPairwiseValue: (rowCode, colCode, value) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      const idxMap = new Map(s.criteria.map((c, i) => [c.code, i]));
+      const rIdx = idxMap.get(rowCode);
+      const cIdx = idxMap.get(colCode);
+      if (rIdx === undefined || cIdx === undefined || rIdx === cIdx) return s;
+
+      const targetRow = rIdx < cIdx ? rowCode : colCode;
+      const targetCol = rIdx < cIdx ? colCode : rowCode;
+      const targetVal = rIdx < cIdx ? value : 1 / value;
+
+      const existingIdx = s.pairwise.findIndex(
+        (p) => p.rowCode === targetRow && p.colCode === targetCol
+      );
+      const nextPairwise = [...s.pairwise];
+      if (existingIdx >= 0) {
+        nextPairwise[existingIdx] = { rowCode: targetRow, colCode: targetCol, value: targetVal };
+      } else {
+        nextPairwise.push({ rowCode: targetRow, colCode: targetCol, value: targetVal });
+      }
+      return { pairwise: nextPairwise, isDirty: true };
+    }),
+
+  addVendor: (vendor) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      const cleanCode = vendor.code.trim().toUpperCase();
+      if (s.vendors.some((v) => v.code === cleanCode)) return s;
+      const normalizedScores: Record<string, number> = {};
+      for (const c of s.criteria) {
+        const raw = vendor.scores[c.code] ?? 3;
+        normalizedScores[c.code] = Math.min(5, Math.max(1, Number(raw)));
+      }
+      return {
+        vendors: [...s.vendors, { ...vendor, code: cleanCode, scores: normalizedScores }].sort(
+          (a, b) => a.code.localeCompare(b.code)
+        ),
+        isDirty: true,
+      };
+    }),
+
+  updateVendor: (code, patch) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      return {
+        vendors: s.vendors.map((v) => (v.code === code ? { ...v, ...patch } : v)),
+        isDirty: true,
+      };
+    }),
+
+  deleteVendor: (code) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      return {
+        vendors: s.vendors.filter((v) => v.code !== code),
+        isDirty: true,
+      };
+    }),
+
+  setVendorScore: (vendorCode, criterionCode, score) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      const clamped = Math.min(5, Math.max(1, Number(score) || 1));
+      return {
+        vendors: s.vendors.map((v) =>
+          v.code === vendorCode
+            ? { ...v, scores: { ...v.scores, [criterionCode]: clamped } }
+            : v
+        ),
+        isDirty: true,
+      };
+    }),
+
+  applyImportedVendors: (imported, mode) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      if (mode === "replace") {
+        return {
+          vendors: [...imported].sort((a, b) => a.code.localeCompare(b.code)),
+          isDirty: true,
+        };
+      }
+      const map = new Map(s.vendors.map((v) => [v.code, v]));
+      for (const item of imported) {
+        map.set(item.code, item);
+      }
+      return {
+        vendors: Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code)),
+        isDirty: true,
+      };
+    }),
+}));
+
+export function getPairwiseLookup(
+  criteria: StoreCriterion[],
+  pairwise: StorePairwise[]
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const p of pairwise) {
+    map.set(pairKey(p.rowCode, p.colCode), p.value);
+    if (p.value > 0) {
+      map.set(pairKey(p.colCode, p.rowCode), 1 / p.value);
+    }
+  }
+  for (const c of criteria) {
+    map.set(pairKey(c.code, c.code), 1);
+  }
+  return map;
+}
+
+export interface UseDssResultsOutput {
+  allEvaluation: DssEvaluationResult;
+  filteredEvaluation: DssEvaluationResult;
+  filteredVendors: StoreVendor[];
+  computeTimeMs: number;
+}
+
+/**
+ * Memoized isomorphic engine hook.
+ * Recalculates AHP, TOPSIS, and SAW instantly in browser RAM (< 15 ms),
+ * including dynamic recalculation when vendorFilter is ACTUAL or SIMULATION.
+ */
+export function useDssResults(): UseDssResultsOutput {
+  const criteria = useDssStore((s) => s.criteria);
+  const pairwise = useDssStore((s) => s.pairwise);
+  const vendors = useDssStore((s) => s.vendors);
+  const vendorFilter = useDssStore((s) => s.vendorFilter);
+
+  return useMemo(() => {
+    const start = typeof performance !== "undefined" ? performance.now() : 0;
+
+    const critInputs = criteria.map((c) => ({
+      id: c.id,
+      code: c.code,
+      name: c.name,
+      attributeType: c.attributeType,
+      sortOrder: c.sortOrder,
+    }));
+
+    const allEvaluation = evaluateDss({
+      criteria: critInputs,
+      pairwise,
+      vendors,
+    });
+
+    const filteredVendors =
+      vendorFilter === "ALL"
+        ? vendors
+        : vendors.filter((v) => v.dataType === vendorFilter);
+
+    const filteredEvaluation =
+      vendorFilter === "ALL"
+        ? allEvaluation
+        : evaluateDss({
+            criteria: critInputs,
+            pairwise,
+            vendors: filteredVendors,
+          });
+
+    const computeTimeMs =
+      typeof performance !== "undefined"
+        ? Number((performance.now() - start).toFixed(2))
+        : 0;
+
+    return {
+      allEvaluation,
+      filteredEvaluation,
+      filteredVendors,
+      computeTimeMs,
+    };
+  }, [criteria, pairwise, vendors, vendorFilter]);
+}
