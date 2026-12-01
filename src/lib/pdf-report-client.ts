@@ -28,10 +28,6 @@ function drawDraftWatermark(doc: jsPDF) {
   doc.restoreGraphicsState();
 }
 
-/**
- * Generates concise Executive Summary PDF report client-side (Portrait A4)
- * with Indonesian comma formatting, DRAFT watermark / LOCKED badge, and signature block.
- */
 export function exportExecutivePdfReport({
   period,
   criteria,
@@ -60,8 +56,7 @@ export function exportExecutivePdfReport({
     drawDraftWatermark(doc);
   }
 
-  // Corporate text letterhead
-  doc.setFillColor(15, 23, 42); // Slate 900
+  doc.setFillColor(15, 23, 42);
   doc.rect(margin, 12, contentWidth, 18, "F");
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
@@ -75,7 +70,6 @@ export function exportExecutivePdfReport({
     26
   );
 
-  // Status badge on top right
   if (period.status === "LOCKED") {
     doc.setFillColor(5, 150, 105);
   } else {
@@ -92,7 +86,6 @@ export function exportExecutivePdfReport({
     { align: "center" }
   );
 
-  // Metadata block
   doc.setTextColor(30, 41, 59);
   doc.setFontSize(9);
   const scopeLabel =
@@ -102,10 +95,17 @@ export function exportExecutivePdfReport({
       ? "Khusus Vendor Aktual"
       : "Khusus Vendor Simulasi";
 
-  const weightChecksum = allEvaluation.ahp.weights
+  const weightChecksum = allEvaluation.activeWeights
     .reduce((acc, w) => acc + w, 0)
     .toFixed(4)
     .replace(".", ",");
+
+  const weightMethodText =
+    allEvaluation.weightMode === "CUSTOM"
+      ? "Custom Bobot per Kategori (Total 100%)"
+      : `AHP Pairwise — CR = ${formatNumberId(allEvaluation.ahp.cr, 6)} (${
+          allEvaluation.ahp.isConsistent ? "KONSISTEN" : "TIDAK KONSISTEN"
+        })`;
 
   autoTable(doc, {
     startY: 34,
@@ -121,21 +121,14 @@ export function exportExecutivePdfReport({
     body: [
       ["Kode Periode", period.code, "Tanggal Cetak", printTime],
       ["Judul Evaluasi", period.title, "Cakupan Data", scopeLabel],
-      [
-        "Konsistensi AHP",
-        `CR = ${formatNumberId(allEvaluation.ahp.cr, 6)} (${
-          allEvaluation.ahp.isConsistent ? "KONSISTEN <= 0,10" : "TIDAK KONSISTEN > 0,10"
-        })`,
-        "Checksum Bobot",
-        `Total = ${weightChecksum}`,
-      ],
+      ["Metode Pembobotan", weightMethodText, "Checksum Bobot", `Total = ${weightChecksum}`],
     ],
   });
 
-  // Highlight executive decision boxes
   const topOverall = filteredEvaluation.topsis.rankings[0];
   const topActual = allEvaluation.topsis.rankings.find((r) => r.dataType === "ACTUAL");
-  let currentY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 4;
+  let currentY =
+    (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 4;
 
   doc.setDrawColor(203, 213, 225);
   doc.setFillColor(248, 250, 252);
@@ -177,11 +170,16 @@ export function exportExecutivePdfReport({
 
   currentY += 23;
 
-  // Section 1: Bobot Prioritas AHP
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
-  doc.text("1. Ringkasan Bobot Prioritas Kriteria (AHP)", margin, currentY);
+  doc.text(
+    `1. Ringkasan Bobot Prioritas Kriteria (${
+      allEvaluation.weightMode === "CUSTOM" ? "Custom Kategori" : "AHP"
+    })`,
+    margin,
+    currentY
+  );
 
   const sortedCriteria = [...criteria].sort((a, b) => a.sortOrder - b.sortOrder);
   autoTable(doc, {
@@ -189,13 +187,13 @@ export function exportExecutivePdfReport({
     margin: { left: margin, right: margin },
     headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 8 },
     styles: { fontSize: 8, cellPadding: 2 },
-    head: [["Kode", "Nama Kriteria", "Atribut", "Bobot Prioritas (W)", "Persentase"]],
+    head: [["Kode", "Nama Kriteria", "Atribut", "Bobot Aktif (W)", "Persentase"]],
     body: sortedCriteria.map((c, idx) => [
       c.code,
       c.name,
       c.attributeType,
-      formatNumberId(allEvaluation.ahp.weights[idx] ?? 0, 6),
-      formatPercentId(allEvaluation.ahp.weights[idx] ?? 0, 2),
+      formatNumberId(allEvaluation.activeWeights[idx] ?? 0, 6),
+      formatPercentId(allEvaluation.activeWeights[idx] ?? 0, 2),
     ]),
     columnStyles: {
       0: { cellWidth: 16, halign: "center" },
@@ -205,14 +203,14 @@ export function exportExecutivePdfReport({
     },
   });
 
-  currentY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
+  currentY =
+    (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
 
-  // Section 2: Executive Ranking Table
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    `2. Peringkat Keputusan Akhir Vendor — Metode TOPSIS & Komparasi SAW (${filteredEvaluation.topsis.rankings.length} Vendor)`,
+    `2. Peringkat Keputusan Akhir Vendor — TOPSIS vs SAW (${filteredEvaluation.topsis.rankings.length} Vendor)`,
     margin,
     currentY
   );
@@ -252,8 +250,8 @@ export function exportExecutivePdfReport({
     },
   });
 
-  // Signature block
-  let sigY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
+  let sigY =
+    (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
   const pageHeight = doc.internal.pageSize.getHeight();
   if (sigY + 36 > pageHeight - 16) {
     doc.addPage();
@@ -285,7 +283,6 @@ export function exportExecutivePdfReport({
     doc.setFont("helvetica", "normal");
   });
 
-  // Automatic footer on every page
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);

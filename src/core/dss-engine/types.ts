@@ -1,5 +1,6 @@
 export type AttributeType = "BENEFIT" | "COST";
 export type VendorDataType = "ACTUAL" | "SIMULATION";
+export type WeightMode = "AHP" | "CUSTOM";
 
 export interface DssCriterionInput {
   id?: string;
@@ -106,6 +107,9 @@ export interface MethodComparisonItem {
 }
 
 export interface DssEvaluationResult {
+  weightMode: WeightMode;
+  activeWeights: number[];
+  activeWeightsByCode: Record<string, number>;
   ahp: AhpResult;
   topsis: TopsisResult;
   saw: SawResult;

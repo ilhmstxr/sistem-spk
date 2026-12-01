@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { ScopeToggle } from "@/components/ui/ScopeToggle";
+import { StepGate } from "@/components/ui/StepGate";
 import type { VendorDataType } from "@/core/dss-engine";
 import {
   downloadVendorTemplate,
@@ -48,7 +49,7 @@ export default function VendorsPage() {
   const setVendorScore = useDssStore((s) => s.setVendorScore);
   const applyImportedVendors = useDssStore((s) => s.applyImportedVendors);
 
-  const { filteredVendors, filteredEvaluation } = useDssResults();
+  const { filteredVendors, filteredEvaluation, step1Ready } = useDssResults();
 
   const [globalFilter, setGlobalFilter] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -212,7 +213,16 @@ export default function VendorsPage() {
     },
   });
 
-  if (!period) return null;
+  if (!period || !step1Ready) {
+    return (
+      <StepGate
+        title="Upload Kriteria Terlebih Dahulu"
+        description="Matriks keputusan vendor membutuhkan daftar kriteria dari Tahap 1. Silakan unduh dan unggah Template Excel resmi terlebih dahulu."
+        actionHref="/"
+        actionLabel="Kembali ke Tahap 1 (Upload Template)"
+      />
+    );
+  }
 
   const handleAddVendor = (e: React.FormEvent) => {
     e.preventDefault();

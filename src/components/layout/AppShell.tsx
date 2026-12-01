@@ -5,6 +5,7 @@ import {
   BarChart3,
   BookOpen,
   Calculator,
+  Check,
   CheckCircle2,
   ChevronDown,
   Copy,
@@ -20,6 +21,7 @@ import {
   Save,
   SlidersHorizontal,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -28,21 +30,15 @@ import { useEffect, useState, type ReactNode } from "react";
 import { formatNumberId } from "@/lib/format";
 import { useDssResults, useDssStore } from "@/stores/useDssStore";
 
-const NAV_ITEMS = [
-  { href: "/", label: "Dashboard Eksekutif", icon: BarChart3 },
-  { href: "/criteria", label: "Master Kriteria", icon: Layers },
-  { href: "/ahp", label: "Pembobotan AHP", icon: SlidersHorizontal },
-  { href: "/vendors", label: "Matriks & Import", icon: FileSpreadsheet },
-  { href: "/calculation", label: "Audit Perhitungan", icon: Calculator },
-  { href: "/simulation", label: "TOPSIS vs SAW", icon: GitCompareArrows },
-];
-
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const {
     periods,
     activePeriodId,
     period,
+    criteria,
+    vendors,
+    weightMode,
     isDirty,
     isLoading,
     isSaving,
@@ -58,7 +54,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     clearError,
   } = useDssStore();
 
-  const { allEvaluation, computeTimeMs } = useDssResults();
+  const {
+    allEvaluation,
+    computeTimeMs,
+    customWeightSum,
+    step1Ready,
+    step2Ready,
+    step3Unlocked,
+  } = useDssResults();
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [periodModalOpen, setPeriodModalOpen] = useState(false);
@@ -81,7 +84,57 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [toastMsg]);
 
   const isLocked = period?.status === "LOCKED";
-  const isConsistent = allEvaluation.ahp.isConsistent;
+  const weightsCanLock =
+    criteria.length >= 2 &&
+    vendors.length >= 1 &&
+    (weightMode === "CUSTOM"
+      ? Math.abs(customWeightSum - 1) <= 0.005
+      : allEvaluation.ahp.isConsistent);
+
+  const navItems = [
+    {
+      href: "/",
+      label: step3Unlocked ? "Dashboard & Upload" : "1. Upload Template",
+      icon: step3Unlocked ? BarChart3 : Upload,
+      locked: false,
+      stepTag: "1",
+    },
+    {
+      href: "/criteria",
+      label: "Master Kriteria",
+      icon: Layers,
+      locked: false,
+      stepTag: null,
+    },
+    {
+      href: "/vendors",
+      label: "Matriks Vendor",
+      icon: FileSpreadsheet,
+      locked: !step1Ready,
+      stepTag: null,
+    },
+    {
+      href: "/ahp",
+      label: "2. AHP & Custom Bobot",
+      icon: SlidersHorizontal,
+      locked: !step1Ready,
+      stepTag: "2",
+    },
+    {
+      href: "/simulation",
+      label: "3. SAW vs TOPSIS",
+      icon: GitCompareArrows,
+      locked: !step3Unlocked,
+      stepTag: "3",
+    },
+    {
+      href: "/calculation",
+      label: "Audit Perhitungan",
+      icon: Calculator,
+      locked: !step3Unlocked,
+      stepTag: null,
+    },
+  ];
 
   const openCreateModal = (mode: "create" | "clone" | "edit") => {
     setPeriodModalMode(mode);
@@ -94,7 +147,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       setFormTitle(`${period.title} (Revisi)`);
       setFormDesc(period.description || "");
     } else {
-      setFormCode("SPK-2027-Q1");
+      setFormCode(`SPK-${new Date().getFullYear()}-0${periods.length + 1}`);
       setFormTitle("Evaluasi Supplier Bahan Baku PT. Neostarindo");
       setFormDesc("");
     }
@@ -126,7 +179,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       setToastMsg(
         periodModalMode === "clone"
           ? "Periode berhasil diduplikasi sebagai DRAFT baru."
-          : "Periode baru berhasil dibuat."
+          : "Periode kosong baru berhasil dibuat. Silakan upload template Excel."
       );
     }
   };
@@ -165,26 +218,40 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
           <div>
             <div className="text-sm font-bold tracking-tight text-slate-900">NeoVendor DSS</div>
-            <div className="text-[11px] font-medium text-slate-500">PT. Neostarindo SPK</div>
+            <div className="text-[11px] font-medium text-slate-500">Alur 3 Tahap SPK</div>
           </div>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
             return (
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
                   active
                     ? "bg-teal-50 text-teal-800"
+                    : item.locked
+                    ? "text-slate-400 hover:bg-slate-50"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                 }`}
               >
-                <Icon className={`h-4 w-4 ${active ? "text-teal-700" : "text-slate-400"}`} strokeWidth={1.75} />
-                <span>{item.label}</span>
+                <span className="flex items-center gap-3">
+                  <Icon
+                    className={`h-4 w-4 ${
+                      active
+                        ? "text-teal-700"
+                        : item.locked
+                        ? "text-slate-300"
+                        : "text-slate-400"
+                    }`}
+                    strokeWidth={1.75}
+                  />
+                  <span>{item.label}</span>
+                </span>
+                {item.locked && <Lock className="h-3.5 w-3.5 text-slate-300" />}
               </Link>
             );
           })}
@@ -243,7 +310,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
             </div>
             <nav className="space-y-1">
-              {NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = pathname === item.href;
                 return (
@@ -251,14 +318,19 @@ export function AppShell({ children }: { children: ReactNode }) {
                     key={item.href}
                     href={item.href}
                     onClick={() => setMobileNavOpen(false)}
-                    className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
+                    className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium ${
                       active
                         ? "bg-teal-50 text-teal-800"
+                        : item.locked
+                        ? "text-slate-400"
                         : "text-slate-600 hover:bg-slate-100"
                     }`}
                   >
-                    <Icon className="h-4 w-4" strokeWidth={1.75} />
-                    <span>{item.label}</span>
+                    <span className="flex items-center gap-3">
+                      <Icon className="h-4 w-4" strokeWidth={1.75} />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.locked && <Lock className="h-3.5 w-3.5 text-slate-300" />}
                   </Link>
                 );
               })}
@@ -290,22 +362,27 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Menu className="h-4 w-4" />
             </button>
 
-            {/* Period Selector */}
-            <div className="relative">
-              <select
-                value={activePeriodId || ""}
-                onChange={(e) => selectPeriod(e.target.value)}
-                disabled={isLoading || periods.length === 0}
-                className="appearance-none rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-3 pr-8 text-xs font-semibold text-slate-800 focus:border-teal-600 focus:outline-none sm:text-sm"
-              >
-                {periods.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.code} — {p.status}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-            </div>
+            {periods.length > 0 ? (
+              <div className="relative">
+                <select
+                  value={activePeriodId || ""}
+                  onChange={(e) => selectPeriod(e.target.value)}
+                  disabled={isLoading}
+                  className="appearance-none rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-3 pr-8 text-xs font-semibold text-slate-800 focus:border-teal-600 focus:outline-none sm:text-sm"
+                >
+                  {periods.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.status}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+              </div>
+            ) : (
+              <span className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-500">
+                Belum Ada Periode (Kosong)
+              </span>
+            )}
 
             {period && (
               <span
@@ -330,11 +407,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => openCreateModal("create")}
-                title="Buat periode baru"
+                title="Buat periode kosong baru"
                 className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 active:scale-[0.98]"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Baru</span>
+                <span className="hidden sm:inline">Periode Baru</span>
               </button>
               {period && (
                 <button
@@ -357,22 +434,19 @@ export function AppShell({ children }: { children: ReactNode }) {
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
-                  {periods.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setDeleteConfirmOpen(true)}
-                      title="Hapus periode DRAFT"
-                      className="rounded-md border border-slate-200 p-1.5 text-rose-600 hover:bg-rose-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDeleteConfirmOpen(true)}
+                    title="Hapus periode DRAFT"
+                    className="rounded-md border border-slate-200 p-1.5 text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </>
               )}
             </div>
           </div>
 
-          {/* Unsaved Changes + Save + Lock Actions */}
           <div className="flex flex-wrap items-center gap-2">
             {isDirty && !isLocked && (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-300">
@@ -390,26 +464,26 @@ export function AppShell({ children }: { children: ReactNode }) {
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all active:scale-[0.98] sm:text-sm ${
                     isDirty
                       ? "bg-teal-700 text-white hover:bg-teal-800"
-                      : "border border-slate-200 bg-white text-slate-400 cursor-not-allowed"
+                      : "cursor-not-allowed border border-slate-200 bg-white text-slate-400"
                   }`}
                 >
                   <Save className="h-3.5 w-3.5" />
-                  <span>{isSaving ? "Menyimpan..." : "Simpan ke Database"}</span>
+                  <span>{isSaving ? "Menyimpan..." : "Simpan ke DB"}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setLockConfirmOpen(true)}
-                  disabled={isSaving || !isConsistent}
+                  disabled={isSaving || !weightsCanLock}
                   title={
-                    !isConsistent
-                      ? "Tidak dapat dikunci karena CR > 0,10"
+                    !weightsCanLock
+                      ? "Lengkapi kriteria, vendor, dan pastikan bobot valid sebelum mengunci"
                       : "Kunci periode secara permanen"
                   }
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all active:scale-[0.98] sm:text-sm ${
-                    isConsistent
+                    weightsCanLock
                       ? "border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
-                      : "border-rose-200 bg-rose-50 text-rose-400 cursor-not-allowed"
+                      : "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400"
                   }`}
                 >
                   <Lock className="h-3.5 w-3.5" />
@@ -419,6 +493,85 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
           </div>
         </header>
+
+        {/* 3-Step Workflow Stepper */}
+        <div className="border-b border-slate-200 bg-white px-4 py-2.5 sm:px-6">
+          <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Link
+                href="/"
+                className={`inline-flex items-center gap-2 rounded-full px-3 py-1 font-semibold transition-colors ${
+                  step1Ready
+                    ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                    : "bg-teal-700 text-white"
+                }`}
+              >
+                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white/20 text-[10px]">
+                  {step1Ready ? <Check className="h-3 w-3" /> : "1"}
+                </span>
+                <span>Tahap 1: Upload Kriteria &amp; Vendor</span>
+              </Link>
+
+              <span className="text-slate-300">/</span>
+
+              <Link
+                href="/ahp"
+                className={`inline-flex items-center gap-2 rounded-full px-3 py-1 font-semibold transition-colors ${
+                  step2Ready
+                    ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                    : step1Ready
+                    ? "bg-teal-700 text-white"
+                    : "bg-slate-100 text-slate-400"
+                }`}
+              >
+                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white/20 text-[10px]">
+                  {step2Ready ? <Check className="h-3 w-3" /> : step1Ready ? "2" : <Lock className="h-2.5 w-2.5" />}
+                </span>
+                <span>Tahap 2: AHP / Custom Bobot</span>
+              </Link>
+
+              <span className="text-slate-300">/</span>
+
+              <Link
+                href="/simulation"
+                className={`inline-flex items-center gap-2 rounded-full px-3 py-1 font-semibold transition-colors ${
+                  step3Unlocked
+                    ? "bg-teal-50 text-teal-800 ring-1 ring-teal-200"
+                    : "bg-slate-100 text-slate-400"
+                }`}
+              >
+                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white/20 text-[10px]">
+                  {step3Unlocked ? "3" : <Lock className="h-2.5 w-2.5" />}
+                </span>
+                <span>Tahap 3: SAW vs TOPSIS</span>
+              </Link>
+            </div>
+
+            {period && criteria.length > 0 && (
+              <div className="flex items-center gap-2 font-mono text-xs text-slate-600 tabular-nums">
+                <Database className="h-3.5 w-3.5 text-slate-400" />
+                <span>
+                  {weightMode === "CUSTOM" ? (
+                    <>
+                      Mode: <strong className="text-teal-700">Custom Kategori</strong>
+                    </>
+                  ) : (
+                    <>
+                      AHP CR:{" "}
+                      <strong
+                        className={
+                          allEvaluation.ahp.isConsistent ? "text-emerald-700" : "text-rose-600"
+                        }
+                      >
+                        {formatNumberId(allEvaluation.ahp.cr, 6)}
+                      </strong>
+                    </>
+                  )}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
 
         {/* Global Error / Toast Banner */}
         {error && (
@@ -437,23 +590,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        {/* Active Period Context Bar */}
-        {period && !isLoading && (
-          <div className="border-b border-slate-200 bg-slate-50/80 px-4 py-2 text-xs text-slate-600 sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-slate-700">{period.title}</span>
-              <span className="flex items-center gap-1.5 font-mono tabular-nums">
-                <Database className="h-3.5 w-3.5 text-slate-400" />
-                CR AHP:{" "}
-                <strong className={isConsistent ? "text-emerald-700" : "text-rose-600"}>
-                  {formatNumberId(allEvaluation.ahp.cr, 6)}
-                </strong>
-                <span>({isConsistent ? "KONSISTEN" : "TIDAK KONSISTEN"})</span>
-              </span>
-            </div>
-          </div>
-        )}
-
         {/* Main Content */}
         <main className="mx-auto w-full max-w-[1400px] flex-1 p-4 sm:p-6">
           {isLoading ? (
@@ -461,7 +597,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="h-8 w-64 animate-pulse rounded-lg bg-slate-200" />
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
                 {[1, 2, 3, 4].map((i) => (
-                  <div key={i} className="h-28 animate-pulse rounded-xl border border-slate-200 bg-white" />
+                  <div
+                    key={i}
+                    className="h-28 animate-pulse rounded-xl border border-slate-200 bg-white"
+                  />
                 ))}
               </div>
               <div className="h-80 animate-pulse rounded-xl border border-slate-200 bg-white" />
@@ -479,7 +618,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
                 {periodModalMode === "create"
-                  ? "Buat Periode SPK Baru"
+                  ? "Buat Periode Kosong Baru"
                   : periodModalMode === "clone"
                   ? "Duplikat (Clone) Periode"
                   : "Edit Metadata Periode"}
@@ -559,10 +698,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               <h2 className="text-base font-bold">Kunci Periode Secara Permanen?</h2>
             </div>
             <p className="text-sm leading-relaxed text-slate-600">
-              Setelah status diubah menjadi <strong>LOCKED</strong>, seluruh kriteria, matriks AHP,
-              dan skor vendor pada periode <strong>{period?.code}</strong> bersifat permanen dan
-              tidak dapat dibuka atau diedit lagi. Untuk revisi di masa depan, Anda dapat
-              menggunakan tombol <strong>Clone</strong>.
+              Setelah status diubah menjadi <strong>LOCKED</strong>, seluruh kriteria, bobot, dan
+              skor vendor pada periode <strong>{period?.code}</strong> bersifat permanen dan tidak
+              dapat diedit lagi. Gunakan <strong>Clone</strong> jika ingin membuat revisi baru.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -591,7 +729,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
             <h2 className="text-base font-bold text-slate-900">Hapus Periode DRAFT?</h2>
             <p className="mt-2 text-sm text-slate-600">
-              Periode <strong>{period?.code}</strong> beserta seluruh vendor dan matriks di
+              Periode <strong>{period?.code}</strong> beserta seluruh kriteria dan vendor di
               dalamnya akan dihapus permanen.
             </p>
             <div className="mt-5 flex justify-end gap-2">

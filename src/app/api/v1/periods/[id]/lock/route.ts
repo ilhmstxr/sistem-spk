@@ -40,41 +40,56 @@ export async function PATCH(
   if (period.status === "LOCKED") {
     return apiError("ALREADY_LOCKED", "Periode ini sudah berstatus LOCKED permanen.", 409);
   }
-  if (period.criteria.length === 0 || period.vendors.length === 0) {
+  if (period.criteria.length < 2 || period.vendors.length === 0) {
     return apiError(
       "INCOMPLETE_DATA",
-      "Periode belum memiliki kriteria atau vendor yang lengkap.",
+      "Periode harus memiliki minimal 2 kriteria dan minimal 1 vendor sebelum dikunci.",
       422
     );
   }
 
-  const ahp = calculateAhp(
-    period.criteria.map((c) => ({
-      code: c.code,
-      name: c.name,
-      attributeType: c.attributeType,
-      sortOrder: c.sortOrder,
-    })),
-    period.pairwise.map((p) => ({
-      rowCode: p.rowCriterion.code,
-      colCode: p.colCriterion.code,
-      value: Number(p.saatyValue),
-    }))
-  );
-
-  if (!ahp.isConsistent) {
-    return apiError(
-      "INCONSISTENT_AHP",
-      `Tidak dapat mengunci periode karena Rasio Konsistensi CR = ${ahp.cr.toFixed(6)} (> 0,10).`,
-      422,
-      { cr: ahp.cr, threshold: 0.1 }
+  let crVal = 0;
+  if (period.weightMode === "CUSTOM") {
+    const sumWeights = period.criteria.reduce(
+      (acc, c) => acc + (c.computedWeight ? Number(c.computedWeight) : 0),
+      0
     );
+    if (Math.abs(sumWeights - 1) > 0.005) {
+      return apiError(
+        "INVALID_CUSTOM_WEIGHTS",
+        `Total bobot custom (${(sumWeights * 100).toFixed(2)}%) harus sama dengan 100%.`,
+        422
+      );
+    }
+  } else {
+    const ahp = calculateAhp(
+      period.criteria.map((c) => ({
+        code: c.code,
+        name: c.name,
+        attributeType: c.attributeType,
+        sortOrder: c.sortOrder,
+      })),
+      period.pairwise.map((p) => ({
+        rowCode: p.rowCriterion.code,
+        colCode: p.colCriterion.code,
+        value: Number(p.saatyValue),
+      }))
+    );
+    crVal = ahp.cr;
+    if (!ahp.isConsistent) {
+      return apiError(
+        "INCONSISTENT_AHP",
+        `Tidak dapat mengunci periode karena Rasio Konsistensi CR = ${ahp.cr.toFixed(6)} (> 0,10).`,
+        422,
+        { cr: ahp.cr, threshold: 0.1 }
+      );
+    }
   }
 
   await prisma.$transaction(async (tx) => {
     await tx.decisionPeriod.update({
       where: { id },
-      data: { status: "LOCKED" },
+      data: { status: "LOCKED", weightsConfirmed: true },
     });
 
     await tx.auditLog.create({
@@ -83,8 +98,8 @@ export async function PATCH(
         action: "LOCK_PERIOD",
         actorName: actorName || auth.actorName,
         detail: {
-          cr: ahp.cr,
-          lambdaMax: ahp.lambdaMax,
+          weightMode: period.weightMode,
+          cr: crVal,
           permanent: true,
         },
       },
@@ -95,7 +110,8 @@ export async function PATCH(
     id: period.id,
     code: period.code,
     status: "LOCKED",
-    cr: ahp.cr,
+    weightMode: period.weightMode,
+    cr: crVal,
     lockedAt: new Date().toISOString(),
   });
 }

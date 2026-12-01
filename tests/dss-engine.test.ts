@@ -167,4 +167,29 @@ describe("NeoVendor Isomorphic DSS Engine", () => {
     ]);
     expect(identicalSaw.rankings[0].code).toBe("V1");
   });
+
+  it("supports CUSTOM weight mode per category with automatic normalization to 1.0", () => {
+    const customResult = evaluateDss({
+      criteria: criteriaInputs,
+      pairwise: [],
+      vendors: vendorInputs,
+      weightMode: "CUSTOM",
+      customWeights: {
+        C1: 40, // Konsistensi Kualitas 40%
+        C2: 10,
+        C3: 10,
+        C4: 10,
+        C5: 10,
+        C6: 10,
+        C7: 10,
+      },
+    });
+
+    expect(customResult.weightMode).toBe("CUSTOM");
+    expect(customResult.activeWeightsByCode.C1).toBeCloseTo(0.4, 10);
+    expect(customResult.activeWeightsByCode.C2).toBeCloseTo(0.1, 10);
+    expect(customResult.activeWeights.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 10);
+    expect(customResult.topsis.rankings).toHaveLength(30);
+    expect(customResult.saw.rankings).toHaveLength(30);
+  });
 });

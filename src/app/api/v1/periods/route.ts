@@ -3,7 +3,6 @@ import { authorizeApiRequest } from "@/lib/api-auth";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { prisma } from "@/lib/prisma";
 import { CreatePeriodSchema } from "@/lib/schemas/dss.schemas";
-import { NEOSTARINDO_CRITERIA } from "@/core/dss-engine/neostarindo-dataset";
 
 export async function GET(req: NextRequest) {
   const auth = await authorizeApiRequest(req);
@@ -27,6 +26,8 @@ export async function GET(req: NextRequest) {
     title: p.title,
     description: p.description,
     status: p.status,
+    weightMode: p.weightMode as "AHP" | "CUSTOM",
+    weightsConfirmed: p.weightsConfirmed,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
     criteriaCount: p._count.criteria,
@@ -81,6 +82,8 @@ export async function POST(req: NextRequest) {
           title,
           description: description ?? source.description,
           status: "DRAFT",
+          weightMode: source.weightMode,
+          weightsConfirmed: source.weightsConfirmed,
         },
       });
 
@@ -175,10 +178,13 @@ export async function POST(req: NextRequest) {
       return newPeriod;
     });
 
-    return apiSuccess({ id: created.id, code: created.code, title: created.title, status: created.status }, 201);
+    return apiSuccess(
+      { id: created.id, code: created.code, title: created.title, status: created.status },
+      201
+    );
   }
 
-  // Blank period initialized with standard 7 criteria (weights equal, pairwise = 1)
+  // Truly empty blank period (0 criteria, 0 vendors) ready for Step 1 Excel upload
   const created = await prisma.$transaction(async (tx) => {
     const newPeriod = await tx.decisionPeriod.create({
       data: {
@@ -186,49 +192,8 @@ export async function POST(req: NextRequest) {
         title,
         description: description ?? null,
         status: "DRAFT",
-      },
-    });
-
-    const critIds: string[] = [];
-    const equalWeight = 1 / NEOSTARINDO_CRITERIA.length;
-    for (const c of NEOSTARINDO_CRITERIA) {
-      const nc = await tx.criterion.create({
-        data: {
-          periodId: newPeriod.id,
-          code: c.code,
-          name: c.name,
-          attributeType: "BENEFIT",
-          sortOrder: c.sortOrder,
-          scaleRubric: c.scaleRubric,
-          computedWeight: equalWeight,
-        },
-      });
-      critIds.push(nc.id);
-    }
-
-    for (let i = 0; i < critIds.length; i++) {
-      for (let j = i + 1; j < critIds.length; j++) {
-        await tx.ahpPairwise.create({
-          data: {
-            periodId: newPeriod.id,
-            rowCriterionId: critIds[i],
-            colCriterionId: critIds[j],
-            saatyValue: 1,
-            isUpperTri: true,
-          },
-        });
-      }
-    }
-
-    await tx.ahpSummary.create({
-      data: {
-        periodId: newPeriod.id,
-        criteriaCount: critIds.length,
-        lambdaMax: critIds.length,
-        ci: 0,
-        ri: 1.32,
-        cr: 0,
-        isConsistent: true,
+        weightMode: "AHP",
+        weightsConfirmed: false,
       },
     });
 
@@ -237,12 +202,15 @@ export async function POST(req: NextRequest) {
         periodId: newPeriod.id,
         action: "CREATE_PERIOD",
         actorName: actorName || auth.actorName,
-        detail: { mode: "blank_with_default_criteria" },
+        detail: { mode: "empty_for_template_upload" },
       },
     });
 
     return newPeriod;
   });
 
-  return apiSuccess({ id: created.id, code: created.code, title: created.title, status: created.status }, 201);
+  return apiSuccess(
+    { id: created.id, code: created.code, title: created.title, status: created.status },
+    201
+  );
 }

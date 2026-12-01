@@ -6,6 +6,7 @@ extendZodWithOpenApi(z);
 export const AttributeTypeSchema = z.enum(["BENEFIT", "COST"]).openapi("AttributeType");
 export const VendorDataTypeSchema = z.enum(["ACTUAL", "SIMULATION"]).openapi("VendorDataType");
 export const PeriodStatusSchema = z.enum(["DRAFT", "LOCKED"]).openapi("PeriodStatus");
+export const WeightModeSchema = z.enum(["AHP", "CUSTOM"]).openapi("WeightMode");
 
 export const CriterionInputSchema = z
   .object({
@@ -67,7 +68,10 @@ export const UpdatePeriodSchema = z
 export const SyncPeriodSchema = z
   .object({
     actorName: z.string().max(100).optional().default("Procurement Staff"),
-    criteria: z.array(CriterionInputSchema).min(1).max(15),
+    weightMode: WeightModeSchema.optional().default("AHP"),
+    weightsConfirmed: z.boolean().optional().default(false),
+    customWeights: z.record(z.string(), z.number().min(0)).optional(),
+    criteria: z.array(CriterionInputSchema).min(0).max(15),
     pairwise: z.array(PairwisePairSchema),
     vendors: z.array(VendorInputSchema),
   })
@@ -81,6 +85,8 @@ export const LockPeriodSchema = z
 
 export const StatelessEvaluateSchema = z
   .object({
+    weightMode: WeightModeSchema.optional().default("AHP"),
+    customWeights: z.record(z.string(), z.number().min(0)).optional(),
     criteria: z
       .array(
         z.object({
@@ -97,9 +103,11 @@ export const StatelessEvaluateSchema = z
         z.array(PairwisePairSchema),
         z.array(z.array(z.number().positive())),
       ])
+      .optional()
+      .default([])
       .openapi({
         description:
-          "Mendukung daftar pasangan segitiga atas [{rowCode, colCode, value}] atau matriks 2D persegi n x n.",
+          "Mendukung daftar pasangan segitiga atas [{rowCode, colCode, value}] atau matriks 2D persegi n x n (opsional jika weightMode = CUSTOM).",
       }),
     vendors: z.array(VendorInputSchema).min(1),
   })

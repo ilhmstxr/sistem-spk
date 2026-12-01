@@ -13,6 +13,7 @@ import {
   YAxis,
 } from "recharts";
 import { ScopeToggle } from "@/components/ui/ScopeToggle";
+import { StepGate } from "@/components/ui/StepGate";
 import { redistributeWeights, simulateSensitivity } from "@/core/dss-engine";
 import { formatNumberId, formatPercentId } from "@/lib/format";
 import { useDssResults, useDssStore } from "@/stores/useDssStore";
@@ -20,14 +21,15 @@ import { useDssResults, useDssStore } from "@/stores/useDssStore";
 export default function SimulationPage() {
   const period = useDssStore((s) => s.period);
   const criteria = useDssStore((s) => s.criteria);
-  const { filteredVendors, filteredEvaluation } = useDssResults();
+  const { filteredVendors, filteredEvaluation, step1Ready, step2Ready, step3Unlocked } =
+    useDssResults();
 
   const sortedCriteria = useMemo(
     () => [...criteria].sort((a, b) => a.sortOrder - b.sortOrder),
     [criteria]
   );
 
-  const baselineWeights = filteredEvaluation.ahp.weights;
+  const baselineWeights = filteredEvaluation.activeWeights;
   const [simWeights, setSimWeights] = useState<number[]>(baselineWeights);
   const [activePreset, setActivePreset] = useState<string>("baseline");
 
@@ -58,7 +60,38 @@ export default function SimulationPage() {
     return sensitivityResult.comparison;
   }, [sensitivityResult, targetIndex, sortedCriteria.length]);
 
-  if (!period) return null;
+  if (!period || !step1Ready) {
+    return (
+      <StepGate
+        title="Tahap 3 (SAW vs TOPSIS) Belum Terbuka"
+        description="Unggah data kriteria & vendor melalui Template Excel pada Tahap 1 terlebih dahulu."
+        actionHref="/"
+        actionLabel="Buka Tahap 1 (Upload Template)"
+      />
+    );
+  }
+
+  if (!step2Ready) {
+    return (
+      <StepGate
+        title="Selesaikan Tahap 2 (AHP / Custom Bobot) Terlebih Dahulu"
+        description="Atur bobot kriteria lewat Matriks AHP atau Custom Bobot per kategori lalu klik Simpan Bobot & Lanjut ke Tahap 3 untuk membuka hasil SAW vs TOPSIS."
+        actionHref="/ahp"
+        actionLabel="Buka Tahap 2 (AHP & Custom Bobot)"
+      />
+    );
+  }
+
+  if (!step3Unlocked) {
+    return (
+      <StepGate
+        title="Belum Ada Data Vendor untuk Dihitung"
+        description="Upload atau tambahkan minimal 1 vendor di Matriks Vendor agar perbandingan SAW vs TOPSIS dapat dihitung."
+        actionHref="/vendors"
+        actionLabel="Buka Matriks Vendor"
+      />
+    );
+  }
 
   const handleSliderChange = (index: number, newWeight: number) => {
     setTargetIndex(index);

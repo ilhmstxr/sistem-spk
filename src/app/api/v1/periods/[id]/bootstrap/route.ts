@@ -45,7 +45,15 @@ export async function GET(
     return apiError("NOT_FOUND", "Periode tidak ditemukan.", 404);
   }
 
-  // Compact payload (< 25 KB uncompressed)
+  const customWeights: Record<string, number> = {};
+  for (const c of period.criteria) {
+    customWeights[c.code] = c.computedWeight
+      ? Number(c.computedWeight)
+      : period.criteria.length > 0
+      ? 1 / period.criteria.length
+      : 0;
+  }
+
   const payload = {
     period: {
       id: period.id,
@@ -53,8 +61,11 @@ export async function GET(
       title: period.title,
       description: period.description,
       status: period.status,
+      weightMode: (period.weightMode === "CUSTOM" ? "CUSTOM" : "AHP") as "AHP" | "CUSTOM",
+      weightsConfirmed: period.weightsConfirmed,
       updatedAt: period.updatedAt.toISOString(),
     },
+    customWeights,
     criteria: period.criteria.map((c) => ({
       id: c.id,
       code: c.code,

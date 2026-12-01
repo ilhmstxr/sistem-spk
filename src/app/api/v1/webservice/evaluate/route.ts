@@ -21,10 +21,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { criteria, ahpMatrix, vendors } = parsed.data;
+  const { weightMode, customWeights, criteria, ahpMatrix, vendors } = parsed.data;
 
-  // Validate 2D matrix dimension if 2D matrix is provided
-  if (Array.isArray(ahpMatrix) && ahpMatrix.length > 0 && Array.isArray(ahpMatrix[0])) {
+  if (
+    weightMode === "AHP" &&
+    Array.isArray(ahpMatrix) &&
+    ahpMatrix.length > 0 &&
+    Array.isArray(ahpMatrix[0])
+  ) {
     const matrix2D = ahpMatrix as number[][];
     if (matrix2D.length !== criteria.length) {
       return apiError(
@@ -44,7 +48,6 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Ensure every vendor has scores 1..5 for every criterion
   for (const v of vendors) {
     for (const c of criteria) {
       const score = v.scores[c.code];
@@ -73,8 +76,9 @@ export async function POST(req: NextRequest) {
       picInfo: v.picInfo,
       scores: v.scores,
     })),
+    weightMode,
+    customWeights,
   });
 
-  // Always return 200 OK even if CR > 0.10, with isConsistent: false + warning flag
   return apiSuccess(result);
 }

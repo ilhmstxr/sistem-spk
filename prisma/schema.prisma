@@ -32,13 +32,15 @@ model ApiKey {
 }
 
 model DecisionPeriod {
-  id          String       @id @default(uuid()) @db.VarChar(36)
-  code        String       @unique @db.VarChar(50)
-  title       String       @db.VarChar(200)
-  description String?      @db.Text
-  status      PeriodStatus @default(DRAFT)
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  id               String       @id @default(uuid()) @db.VarChar(36)
+  code             String       @unique @db.VarChar(50)
+  title            String       @db.VarChar(200)
+  description      String?      @db.Text
+  status           PeriodStatus @default(DRAFT)
+  weightMode       String       @default("AHP") @db.VarChar(20)
+  weightsConfirmed Boolean      @default(false)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
 
   criteria   Criterion[]
   pairwise   AhpPairwise[]

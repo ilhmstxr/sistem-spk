@@ -7,6 +7,7 @@ import {
   type AttributeType,
   type DssEvaluationResult,
   type VendorDataType,
+  type WeightMode,
 } from "@/core/dss-engine";
 
 export type VendorFilterScope = "ALL" | "ACTUAL" | "SIMULATION";
@@ -17,6 +18,8 @@ export interface PeriodListItem {
   title: string;
   description: string | null;
   status: "DRAFT" | "LOCKED";
+  weightMode: WeightMode;
+  weightsConfirmed: boolean;
   createdAt: string;
   updatedAt: string;
   criteriaCount: number;
@@ -31,6 +34,8 @@ export interface StorePeriod {
   title: string;
   description: string | null;
   status: "DRAFT" | "LOCKED";
+  weightMode: WeightMode;
+  weightsConfirmed: boolean;
   updatedAt: string;
 }
 
@@ -65,6 +70,9 @@ interface DssState {
   criteria: StoreCriterion[];
   pairwise: StorePairwise[];
   vendors: StoreVendor[];
+  weightMode: WeightMode;
+  customWeights: Record<string, number>;
+  weightsConfirmed: boolean;
   vendorFilter: VendorFilterScope;
   isDirty: boolean;
   isLoading: boolean;
@@ -77,6 +85,23 @@ interface DssState {
   refreshPeriods: () => Promise<PeriodListItem[]>;
   selectPeriod: (periodId: string) => Promise<void>;
   setVendorFilter: (scope: VendorFilterScope) => void;
+
+  // Step 1: Upload Master Excel (Criteria + Vendors)
+  uploadMasterDataset: (payload: {
+    code: string;
+    title: string;
+    description?: string | null;
+    criteria: StoreCriterion[];
+    vendors: StoreVendor[];
+    useActivePeriod?: boolean;
+  }) => Promise<boolean>;
+
+  // Step 2: Weighting Mode (AHP vs Custom Category Weights)
+  setWeightMode: (mode: WeightMode) => void;
+  setCustomWeight: (criterionCode: string, weightDecimal: number) => void;
+  normalizeCustomWeights: () => void;
+  copyAhpToCustomWeights: (ahpWeightsByCode: Record<string, number>) => void;
+  confirmWeightsAndSave: (actorName?: string) => Promise<boolean>;
 
   // Period management
   createPeriod: (payload: {
@@ -114,6 +139,28 @@ function pairKey(a: string, b: string): string {
   return `${a}::${b}`;
 }
 
+function buildDefaultPairwise(criteria: StoreCriterion[]): StorePairwise[] {
+  const sorted = [...criteria].sort((a, b) => a.sortOrder - b.sortOrder);
+  const result: StorePairwise[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    for (let j = i + 1; j < sorted.length; j++) {
+      result.push({ rowCode: sorted[i].code, colCode: sorted[j].code, value: 1 });
+    }
+  }
+  return result;
+}
+
+function buildEqualCustomWeights(criteria: StoreCriterion[]): Record<string, number> {
+  const n = criteria.length;
+  const map: Record<string, number> = {};
+  if (n === 0) return map;
+  const w = Number((1 / n).toFixed(6));
+  criteria.forEach((c) => {
+    map[c.code] = w;
+  });
+  return map;
+}
+
 export const useDssStore = create<DssState>((set, get) => ({
   periods: [],
   activePeriodId: null,
@@ -121,6 +168,9 @@ export const useDssStore = create<DssState>((set, get) => ({
   criteria: [],
   pairwise: [],
   vendors: [],
+  weightMode: "AHP",
+  customWeights: {},
+  weightsConfirmed: false,
   vendorFilter: "ALL",
   isDirty: false,
   isLoading: true,
@@ -148,7 +198,18 @@ export const useDssStore = create<DssState>((set, get) => ({
     try {
       const list = await get().refreshPeriods();
       if (list.length === 0) {
-        set({ isLoading: false, period: null, activePeriodId: null });
+        set({
+          isLoading: false,
+          period: null,
+          activePeriodId: null,
+          criteria: [],
+          pairwise: [],
+          vendors: [],
+          weightMode: "AHP",
+          customWeights: {},
+          weightsConfirmed: false,
+          isDirty: false,
+        });
         return;
       }
       const target =
@@ -180,6 +241,9 @@ export const useDssStore = create<DssState>((set, get) => ({
         criteria: d.criteria,
         pairwise: d.pairwise,
         vendors: d.vendors,
+        weightMode: d.period.weightMode === "CUSTOM" ? "CUSTOM" : "AHP",
+        customWeights: d.customWeights || buildEqualCustomWeights(d.criteria),
+        weightsConfirmed: Boolean(d.period.weightsConfirmed),
         isDirty: false,
         isLoading: false,
         bootstrapPayloadBytes: new Blob([text]).size,
@@ -190,6 +254,114 @@ export const useDssStore = create<DssState>((set, get) => ({
         error: err instanceof Error ? err.message : "Gagal bootstrap periode.",
       });
     }
+  },
+
+  uploadMasterDataset: async ({
+    code,
+    title,
+    description,
+    criteria,
+    vendors,
+    useActivePeriod = false,
+  }) => {
+    set({ isSaving: true, error: null });
+    try {
+      let targetPeriodId = useActivePeriod ? get().period?.id : undefined;
+
+      if (!targetPeriodId || get().period?.status === "LOCKED") {
+        const createdId = await get().createPeriod({
+          code: code.trim().toUpperCase(),
+          title: title.trim(),
+          description: description?.trim() || null,
+        });
+        if (!createdId) {
+          set({ isSaving: false });
+          return false;
+        }
+        targetPeriodId = createdId;
+      }
+
+      const defaultPairwise = buildDefaultPairwise(criteria);
+      const equalCustom = buildEqualCustomWeights(criteria);
+
+      set({
+        criteria,
+        pairwise: defaultPairwise,
+        vendors,
+        weightMode: "AHP",
+        customWeights: equalCustom,
+        weightsConfirmed: false,
+        isDirty: true,
+      });
+
+      const ok = await get().syncToDatabase("Procurement Staff");
+      set({ isSaving: false });
+      return ok;
+    } catch (err) {
+      set({
+        isSaving: false,
+        error: err instanceof Error ? err.message : "Gagal memproses upload template.",
+      });
+      return false;
+    }
+  },
+
+  setWeightMode: (mode) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      return {
+        weightMode: mode,
+        isDirty: true,
+      };
+    }),
+
+  setCustomWeight: (criterionCode, weightDecimal) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      const safeVal = Math.max(0, Math.min(1, Number.isFinite(weightDecimal) ? weightDecimal : 0));
+      return {
+        customWeights: { ...s.customWeights, [criterionCode]: safeVal },
+        isDirty: true,
+      };
+    }),
+
+  normalizeCustomWeights: () =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      const codes = s.criteria.map((c) => c.code);
+      const total = codes.reduce((acc, code) => acc + (s.customWeights[code] ?? 0), 0);
+      const next: Record<string, number> = {};
+      if (total <= 0) {
+        const eq = codes.length > 0 ? 1 / codes.length : 0;
+        codes.forEach((c) => (next[c] = Number(eq.toFixed(6))));
+      } else {
+        codes.forEach((c) => {
+          next[c] = Number(((s.customWeights[c] ?? 0) / total).toFixed(6));
+        });
+      }
+      return { customWeights: next, isDirty: true };
+    }),
+
+  copyAhpToCustomWeights: (ahpWeightsByCode) =>
+    set((s) => {
+      if (s.period?.status === "LOCKED") return s;
+      const next: Record<string, number> = {};
+      s.criteria.forEach((c) => {
+        next[c.code] = Number((ahpWeightsByCode[c.code] ?? 0).toFixed(6));
+      });
+      return { customWeights: next, isDirty: true };
+    }),
+
+  confirmWeightsAndSave: async (actorName = "Procurement Staff") => {
+    const state = get();
+    if (!state.period) return false;
+    if (state.period.status === "LOCKED") return true;
+
+    if (state.weightMode === "CUSTOM") {
+      get().normalizeCustomWeights();
+    }
+    set({ weightsConfirmed: true, isDirty: true });
+    return await get().syncToDatabase(actorName);
   },
 
   createPeriod: async (payload) => {
@@ -267,7 +439,17 @@ export const useDssStore = create<DssState>((set, get) => ({
         if (list.length > 0) {
           await get().selectPeriod(list[0].id);
         } else {
-          set({ activePeriodId: null, period: null, criteria: [], pairwise: [], vendors: [] });
+          set({
+            activePeriodId: null,
+            period: null,
+            criteria: [],
+            pairwise: [],
+            vendors: [],
+            weightMode: "AHP",
+            customWeights: {},
+            weightsConfirmed: false,
+            isDirty: false,
+          });
         }
       }
       set({ isSaving: false });
@@ -282,7 +464,15 @@ export const useDssStore = create<DssState>((set, get) => ({
   },
 
   syncToDatabase: async (actorName = "Procurement Staff") => {
-    const { period, criteria, pairwise, vendors } = get();
+    const {
+      period,
+      criteria,
+      pairwise,
+      vendors,
+      weightMode,
+      customWeights,
+      weightsConfirmed,
+    } = get();
     if (!period || period.status === "LOCKED") return false;
 
     set({ isSaving: true, error: null });
@@ -292,6 +482,9 @@ export const useDssStore = create<DssState>((set, get) => ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           actorName,
+          weightMode,
+          weightsConfirmed,
+          customWeights,
           criteria: criteria.map((c, idx) => ({
             code: c.code,
             name: c.name,
@@ -317,7 +510,12 @@ export const useDssStore = create<DssState>((set, get) => ({
       set({
         isDirty: false,
         isSaving: false,
-        period: { ...period, updatedAt: json.data.syncedAt },
+        period: {
+          ...period,
+          weightMode,
+          weightsConfirmed,
+          updatedAt: json.data.syncedAt,
+        },
       });
       return true;
     } catch (err) {
@@ -339,7 +537,10 @@ export const useDssStore = create<DssState>((set, get) => ({
     if (isDirty) {
       const saved = await get().syncToDatabase(actorName);
       if (!saved) {
-        return { ok: false, message: get().error || "Gagal menyimpan perubahan sebelum mengunci." };
+        return {
+          ok: false,
+          message: get().error || "Gagal menyimpan perubahan sebelum mengunci.",
+        };
       }
     }
 
@@ -357,7 +558,10 @@ export const useDssStore = create<DssState>((set, get) => ({
       await get().refreshPeriods();
       set((s) => ({
         isSaving: false,
-        period: s.period ? { ...s.period, status: "LOCKED" } : null,
+        weightsConfirmed: true,
+        period: s.period
+          ? { ...s.period, status: "LOCKED", weightsConfirmed: true }
+          : null,
       }));
       return { ok: true };
     } catch (err) {
@@ -388,10 +592,16 @@ export const useDssStore = create<DssState>((set, get) => ({
         ...v,
         scores: { ...v.scores, [cleanCode]: 3 },
       }));
+      const nextCriteria = [...s.criteria, nextCrit];
       return {
-        criteria: [...s.criteria, nextCrit],
+        criteria: nextCriteria,
         pairwise: newPairwise,
         vendors: newVendors,
+        customWeights: {
+          ...s.customWeights,
+          [cleanCode]: Number((1 / nextCriteria.length).toFixed(6)),
+        },
+        weightsConfirmed: false,
         isDirty: true,
       };
     }),
@@ -422,10 +632,14 @@ export const useDssStore = create<DssState>((set, get) => ({
         delete nextScores[code];
         return { ...v, scores: nextScores };
       });
+      const nextCustom = { ...s.customWeights };
+      delete nextCustom[code];
       return {
         criteria: remaining,
         pairwise: nextPairwise,
         vendors: nextVendors,
+        customWeights: nextCustom,
+        weightsConfirmed: false,
         isDirty: true,
       };
     }),
@@ -546,17 +760,22 @@ export interface UseDssResultsOutput {
   filteredEvaluation: DssEvaluationResult;
   filteredVendors: StoreVendor[];
   computeTimeMs: number;
+  customWeightSum: number;
+  step1Ready: boolean;
+  step2Ready: boolean;
+  step3Unlocked: boolean;
 }
 
 /**
- * Memoized isomorphic engine hook.
- * Recalculates AHP, TOPSIS, and SAW instantly in browser RAM (< 15 ms),
- * including dynamic recalculation when vendorFilter is ACTUAL or SIMULATION.
+ * Memoized isomorphic engine hook + 3-step workflow gating flags.
  */
 export function useDssResults(): UseDssResultsOutput {
   const criteria = useDssStore((s) => s.criteria);
   const pairwise = useDssStore((s) => s.pairwise);
   const vendors = useDssStore((s) => s.vendors);
+  const weightMode = useDssStore((s) => s.weightMode);
+  const customWeights = useDssStore((s) => s.customWeights);
+  const weightsConfirmed = useDssStore((s) => s.weightsConfirmed);
   const vendorFilter = useDssStore((s) => s.vendorFilter);
 
   return useMemo(() => {
@@ -574,6 +793,8 @@ export function useDssResults(): UseDssResultsOutput {
       criteria: critInputs,
       pairwise,
       vendors,
+      weightMode,
+      customWeights,
     });
 
     const filteredVendors =
@@ -588,7 +809,22 @@ export function useDssResults(): UseDssResultsOutput {
             criteria: critInputs,
             pairwise,
             vendors: filteredVendors,
+            weightMode,
+            customWeights,
           });
+
+    const customWeightSum = criteria.reduce(
+      (acc, c) => acc + (customWeights[c.code] ?? 0),
+      0
+    );
+
+    const step1Ready = criteria.length >= 2;
+    const weightsValid =
+      weightMode === "CUSTOM"
+        ? Math.abs(customWeightSum - 1) <= 0.005
+        : allEvaluation.ahp.isConsistent;
+    const step2Ready = step1Ready && weightsConfirmed && weightsValid;
+    const step3Unlocked = step2Ready && vendors.length >= 1;
 
     const computeTimeMs =
       typeof performance !== "undefined"
@@ -600,6 +836,10 @@ export function useDssResults(): UseDssResultsOutput {
       filteredEvaluation,
       filteredVendors,
       computeTimeMs,
+      customWeightSum,
+      step1Ready,
+      step2Ready,
+      step3Unlocked,
     };
-  }, [criteria, pairwise, vendors, vendorFilter]);
+  }, [criteria, pairwise, vendors, weightMode, customWeights, weightsConfirmed, vendorFilter]);
 }

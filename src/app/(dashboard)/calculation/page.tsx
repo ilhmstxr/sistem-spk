@@ -3,6 +3,7 @@
 import { Calculator, FileDown, FileSpreadsheet, Info, X } from "lucide-react";
 import { useState } from "react";
 import { ScopeToggle } from "@/components/ui/ScopeToggle";
+import { StepGate } from "@/components/ui/StepGate";
 import type { TopsisRankingItem } from "@/core/dss-engine";
 import { exportAuditExcel } from "@/lib/excel-client";
 import { formatNumberId } from "@/lib/format";
@@ -24,12 +25,44 @@ export default function CalculationAuditPage() {
   const period = useDssStore((s) => s.period);
   const criteria = useDssStore((s) => s.criteria);
   const vendorFilter = useDssStore((s) => s.vendorFilter);
-  const { allEvaluation, filteredEvaluation, filteredVendors } = useDssResults();
+  const { allEvaluation, filteredEvaluation, filteredVendors, step1Ready, step2Ready, step3Unlocked } =
+    useDssResults();
 
   const [activeTab, setActiveTab] = useState<StepTab>("step6");
   const [selectedVendor, setSelectedVendor] = useState<TopsisRankingItem | null>(null);
 
-  if (!period) return null;
+  if (!period || !step1Ready) {
+    return (
+      <StepGate
+        title="Audit Perhitungan Belum Tersedia"
+        description="Unggah data kriteria dan vendor melalui template Excel pada Tahap 1 terlebih dahulu."
+        actionHref="/"
+        actionLabel="Buka Tahap 1 (Upload Template)"
+      />
+    );
+  }
+
+  if (!step2Ready) {
+    return (
+      <StepGate
+        title="Selesaikan Tahap 2 Terlebih Dahulu"
+        description="Tentukan bobot kriteria (AHP atau Custom per kategori) lalu klik Simpan Bobot & Lanjut ke Tahap 3 agar audit perhitungan terbuka."
+        actionHref="/ahp"
+        actionLabel="Buka Tahap 2 (AHP & Custom Bobot)"
+      />
+    );
+  }
+
+  if (!step3Unlocked) {
+    return (
+      <StepGate
+        title="Data Vendor Belum Tersedia"
+        description="Tambahkan atau impor minimal 1 data vendor pada Matriks Vendor agar perhitungan TOPSIS dan SAW dapat dijalankan."
+        actionHref="/vendors"
+        actionLabel="Buka Matriks Vendor"
+      />
+    );
+  }
 
   const sortedCriteria = [...criteria].sort((a, b) => a.sortOrder - b.sortOrder);
   const { ahp, topsis, saw } = filteredEvaluation;

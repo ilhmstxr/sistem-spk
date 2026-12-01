@@ -36,9 +36,12 @@ export async function GET(
       code: period.code,
       title: period.title,
       status: period.status,
+      weightMode: period.weightMode,
+      weightsConfirmed: period.weightsConfirmed,
       updatedAt: period.updatedAt.toISOString(),
     },
     ahp: {
+      weightMode: period.weightMode,
       criteriaCount: period.ahpSummary?.criteriaCount ?? period.criteria.length,
       lambdaMax: period.ahpSummary ? Number(period.ahpSummary.lambdaMax) : null,
       ci: period.ahpSummary ? Number(period.ahpSummary.ci) : null,

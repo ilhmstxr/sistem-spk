@@ -2,6 +2,7 @@
 
 import { Lock, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { StepGate } from "@/components/ui/StepGate";
 import { formatNumberId, formatPercentId } from "@/lib/format";
 import { useDssResults, useDssStore } from "@/stores/useDssStore";
 
@@ -17,7 +18,16 @@ export default function CriteriaPage() {
   const [newName, setNewName] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
 
-  if (!period) return null;
+  if (!period || criteria.length === 0) {
+    return (
+      <StepGate
+        title="Belum Ada Data Kriteria"
+        description="Unggah daftar kriteria terlebih dahulu melalui Template Excel resmi di Tahap 1."
+        actionHref="/"
+        actionLabel="Buka Tahap 1 (Upload Template)"
+      />
+    );
+  }
 
   const isLocked = period.status === "LOCKED";
   const sortedCriteria = [...criteria].sort((a, b) => a.sortOrder - b.sortOrder);
@@ -124,7 +134,7 @@ export default function CriteriaPage() {
       {/* Criteria Cards / List */}
       <div className="space-y-4">
         {sortedCriteria.map((c, idx) => {
-          const weight = allEvaluation.ahp.weights[idx] ?? 0;
+          const weight = allEvaluation.activeWeights[idx] ?? 0;
           return (
             <div
               key={c.code}
